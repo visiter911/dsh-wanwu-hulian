@@ -156,7 +156,7 @@ node tools/run-tests.mjs
 | `s3-convert` | A real 12-event phone capture converts into a balanced v4 draft |
 | `s3-import` | The import sequence — create → append → flush → close — against a contract-enforcing stub |
 
-在本机离线环境（未安装宿主的 `@deepseek-ai/cordis` / `ws` 依赖）运行：旧 LAN 套件中可运行的 7 个通过，另外 5 个因缺少上述宿主依赖未能启动（与未改动的原始备份相同）；新增 P2P/脱敏 4 套件 18/18 通过。装好宿主依赖后按上面的 `link-deps` + `run-tests` 可跑完整 LAN 套件。
+在本机离线环境（未安装宿主的 `@deepseek-ai/cordis` / `ws` 依赖）运行：旧 LAN 套件中可运行的 7 个通过，另外 5 个因缺少上述宿主依赖未能启动（与未改动的原始备份相同）；新增 P2P/方向/脱敏 7 套件 32/32 通过。装好宿主依赖后按上面的 `link-deps` + `run-tests` 可跑完整 LAN 套件。
 
 ## Testing without a desktop restart
 
@@ -237,9 +237,9 @@ P2P 在**没有任何配置**时完全不启动（不建 UDP socket、不碰信�
 | `p2pPeerPort` | 本端 UDP 端口（可与放行端口一致） |
 
 ### 已知限制
-- 未接真实手机端到端联调（目前只有 Node↔Node 的假网关测试）；
+- 已用真实手机端 + `tools/stand-in-p2p-desktop.mjs` 打通到 P2P 握手、`session/list` 与进入 ChatPage；尚未在真实 DSH 桌面宿主中验证完整 prompt/mux，stand-in gateway 只实现最小端点；
 - 打洞对**双方都对称 NAT** 的情况无解（不做中继）；
-- 信令服务需要另外部署（本仓库不含服务端）。
+- 生产信令服务需要另外部署；`tools/stand-in-p2p-desktop.mjs` 含本地开发用 broker。
 
 ## 测试
 ```bash
@@ -247,6 +247,9 @@ P2P 在**没有任何配置**时完全不启动（不建 UDP socket、不碰信�
 node --test tests/p2p-crypto.test.mjs      # 向量/握手
 node --test tests/p2p-reliable.test.mjs    # 分片/丢包重传/去重
 node --test tests/p2p-transport.test.mjs   # RPC/mux/白名单
+node --test tests/p2p-session.test.mjs     # PSK/knock/来源校正
+node --test tests/p2p-startup.test.mjs     # 晚启动轮询/取消
+node --test tests/p2p-direction.test.mjs   # PC↔phone 方向口径
 node --test tests/no-secrets.test.mjs      # 脱敏自查（防回归）
 ```
 
