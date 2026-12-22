@@ -1,0 +1,35 @@
+{
+  "name": "dsh-wanwu-hulian",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "description": "万物互联 (Wanwu Hulian) — DSH desktop companion: LAN bridge between the phone kernel and the desktop Host (TLS listener, device-key pairing, whitelisted Remote forwarding, session import/export) plus an experimental P2P data plane.",
+  "license": "Apache-2.0",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./convert/phone-to-v4": "./src/convert/phone-to-v4.js",
+    "./import-session": "./src/import-session.js",
+    "./identity": "./src/identity.js",
+    "./policy": "./src/policy.js",
+    "./state": "./src/state.js",
+    "./package.json": "./package.json",
+    "./p2p": "./src/p2p/index.js"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-host-webserver": ">=0.2.2-rc.5 <0.3.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@deepseek-ai/dsh-host-webserver": "^0.2.2-rc.5",
+    "ws": "^8.23.0"
+  }
+}

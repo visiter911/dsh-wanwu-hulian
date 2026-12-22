@@ -1,0 +1,51 @@
+# dsh-lan-bridge — bundle patch
+#
+# One Host row. The plugin mounts an *isolated* second WebServer (independent
+# host/port/TLS) and registers only the /bridge/* routes there; the main GUI
+# listener keeps its loopback bind and browser Cookie, and receives none of the
+# bridge traffic (Cordis webServer isolation).
+- insert:
+    - id: lan-bridge
+      name: dsh-lan-bridge
+      inject: [webServer]
+      config:
+        # Concrete local IPv4/IPv6 literal. Wildcard addresses are refused by
+        # the WebServer itself; the bridge never widens past one interface.
+        host: ""
+        port: 53900
+        # TLS material is mandatory: device credentials are useless in clear.
+        tlsCertFile: ""
+        tlsKeyFile: ""
+        # Pairing is SHUT by default (code review 1.9.21, high #2): an open
+        # /bridge/pair accepts any host that can mint an ed25519 key, and a paired
+        # device reaches the default-allow Remote surface. Only a human on this
+        # desktop can admit a new device:
+        #
+        #   * 'pairingEnabled: true' opens ONE short window at start up (for an
+        #     attended first run), bounded by 'pairingWindowMs';
+        #   * the running app can also open a window on demand through the
+        #     'lanBridgePairing' service the plugin provides.
+        #
+        # Either way the window is time bounded and attempts are throttled per
+        # source address; a known 'deviceId' can never be re-paired (that would
+        # overwrite a paired key or resurrect a revoked device).
+        pairingEnabled: false
+        # Ceiling for one open window, in milliseconds. 5 minutes by default.
+        pairingWindowMs: 300000
+        # ---- P2P 数据面（实验性，默认全关）----
+        # p2pEnabled 为 true 时才建 UDP socket、访问信令；缺省 false 时一个字节都不动。
+        p2pEnabled: false
+        # 信令/rendezvous 地址（示例用 RFC5737 文档地址；部署时换成真实地址）。
+        p2pBrokerUrl: ""
+        # STUN 'host:port'；留空则不查 STUN。
+        p2pStun: ""
+        # 本端/对端 id（与手机端配置一致）。
+        p2pPeerId: wanwu-pc
+        p2pPhonePeerId: android-phone
+        # 预共享密钥：**必须是 64 个十六进制字符（32 字节）**，由扫码配对产生。
+        p2pPsk: ""
+        # 本端 UDP 端口（0 = 随机；可与放行端口一致）。
+        p2pPeerPort: 0
+        # 等对端注册的轮询参数（毫秒）：手机可能比电脑晚启动。
+        p2pWaitPeerTimeoutMs: 600000
+        p2pWaitPeerIntervalMs: 1000

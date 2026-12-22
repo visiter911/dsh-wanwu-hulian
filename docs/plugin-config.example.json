@@ -1,0 +1,17 @@
+{
+  "host": "203.0.113.10",
+  "port": 53900,
+  "tlsCertFile": "/path/to/bridge-cert.pem",
+  "tlsKeyFile": "/path/to/bridge-key.pem",
+  "pairingEnabled": false,
+  "home": "/path/to/.dsh",
+  "p2pEnabled": false,
+  "p2pBrokerUrl": "",
+  "p2pStun": "",
+  "p2pPeerId": "wanwu-pc",
+  "p2pPhonePeerId": "android-phone",
+  "p2pPsk": "",
+  "p2pPeerPort": 3478,
+  "p2pWaitPeerTimeoutMs": 600000,
+  "p2pWaitPeerIntervalMs": 1000
+}

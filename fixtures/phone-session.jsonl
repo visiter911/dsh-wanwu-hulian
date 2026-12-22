@@ -1,0 +1,12 @@
+{"type":"user/message","seq":0,"time":1795605345087,"data":{"message":{"role":"user","content":[{"type":"text","text":"Z"}]},"source":{"kind":"user"}}}
+{"type":"session/title","seq":1,"time":1795605345092,"data":{"title":"Z","source":{"kind":"fallback"}}}
+{"type":"turn/start","seq":2,"time":1795605345098,"data":{"turn":1}}
+{"type":"step/start","seq":3,"time":1795605345101,"data":{"turn":1,"step":1}}
+{"type":"step/end","seq":4,"time":1795605351197,"data":{"turn":1,"step":1}}
+{"type":"assistant/message","seq":5,"time":1795605351197,"data":{"turn":1,"step":1,"message":{"id":"assistant-1-1","role":"assistant","content":[{"type":"text","text":"式测试：第1 2 3 4 5 6 7 8 9 10 11 12 13 14 "}],"source":{"kind":"model","provider":"deepseek-official","model":"fake-stream"}}}}
+{"type":"turn/end","seq":6,"time":1795605351198,"data":{"turn":1,"reason":{"kind":"completed"}}}
+{"type":"user/message","seq":7,"time":1795615263759,"data":{"message":{"role":"user","content":[{"type":"text","text":"tls-probe"}]},"source":{"kind":"user"}}}
+{"type":"turn/start","seq":8,"time":1795615263776,"data":{"turn":1}}
+{"type":"step/start","seq":9,"time":1795615263777,"data":{"turn":1,"step":1}}
+{"type":"step/end","seq":10,"time":1795615265575,"data":{"turn":1,"step":1}}
+{"type":"turn/end","seq":11,"time":1795615265576,"data":{"turn":1,"reason":{"kind":"error","message":"llm: HTTP 401 未授权（检查 api_key）: {\"error\":{\"code\":\"invalid_api_key\",\"message\":\"[code=invalid_api_key] api key not found\",\"type\":\"invalid_api_key\"}}\n","error":{"message":"llm: HTTP 401 未授权（检查 api_key）: {\"error\":{\"code\":\"invalid_api_key\",\"message\":\"[code=invalid_api_key] api key not found\",\"type\":\"invalid_api_key\"}}\n","code":"gateway/unauthenticated"}}}}
