@@ -56,16 +56,36 @@ test('knock 从新来源到达：更新 peerAddr、回敲、补发 hello', () =>
   assert.equal(sent[0].ip, '203.0.113.77')
 })
 
-test('同一来源重复 knock 不再补发 hello（幂等，不刷屏）', () => {
+test('同一来源重复 knock 不再补发 hello，也**不再回敲**（防 ping-pong）', () => {
   const s = makeSession()
-  s.sock.send = () => {}
+  const sent = []
+  s.sock.send = (buf, port, ip) => sent.push({ port, ip })
   s.peerAddr = null
   let resent = 0
   s.hs = { state: { done: false, peerChallenge: null }, resendHello: () => { resent += 1 }, onMessage: () => {} }
   s.onDatagram(Buffer.from(KNOCK, 'utf8'), { address: '203.0.113.5', port: 5000 })
   assert.equal(resent, 1)
+  assert.equal(sent.length, 1, '首个 knock 必须回一个')
+  // 同源再来 10 个 knock：一个都不许回（真机 ping-pong 就是这么炸的）
+  for (let i = 0; i < 10; i += 1) {
+    s.onDatagram(Buffer.from(KNOCK, 'utf8'), { address: '203.0.113.5', port: 5000 })
+  }
+  assert.equal(resent, 1, '地址没变就不重发 hello')
+  assert.equal(sent.length, 1, '同源重复 knock 不许再回敲（否则两端无限互弹）')
+})
+
+test('换一个新来源 knock：再回一次（每 endpoint 一次）', () => {
+  const s = makeSession()
+  const sent = []
+  s.sock.send = (buf, port, ip) => sent.push({ port, ip })
+  s.peerAddr = null
+  s.hs = null
   s.onDatagram(Buffer.from(KNOCK, 'utf8'), { address: '203.0.113.5', port: 5000 })
-  assert.equal(resent, 1, '地址没变就不重发')
+  s.onDatagram(Buffer.from(KNOCK, 'utf8'), { address: '203.0.113.5', port: 5000 })
+  s.onDatagram(Buffer.from(KNOCK, 'utf8'), { address: '203.0.113.9', port: 6000 })
+  assert.equal(sent.length, 2, '新来源要回一个')
+  assert.equal(sent[0].ip, '203.0.113.5')
+  assert.equal(sent[1].ip, '203.0.113.9')
 })
 
 test('HS1 hello 从新来源到达也会校正 peerAddr 并交给握手', () => {

@@ -88,10 +88,16 @@ export class P2pSession {
     }
 
     const text = msg.toString('utf8')
-    // knock 是打洞探针（不是 §8 帧）：必须**回一个**，对端以「收到任意回包」为打通信号。
+    // knock 是打洞探针（不是 §8 帧）：对端以「收到任意回包」为打通信号，所以必须回一个。
+    //
+    // 但**只在新来源（moved）时回**：两端都无条件回敲会形成 knock 互相回弹，
+    // 真机实测扩散到 14,000+ 条 `回敲`，把事件循环淹没、握手永远跑不完。
+    // 同源重复 knock 只更新状态、不再回包（每个 endpoint 只回一次）。
     if (text.startsWith(KNOCK)) {
-      this.sock.send(Buffer.from(KNOCK, 'utf8'), rinfo.port, rinfo.address)
-      this.log('p2p: 回敲 ' + endpoint)
+      if (moved) {
+        this.sock.send(Buffer.from(KNOCK, 'utf8'), rinfo.port, rinfo.address)
+        this.log('p2p: 回敲 ' + endpoint)
+      }
     }
 
     // 握手还没开始 / 还没收到对端 hello 时，地址一变立刻补发 hello
@@ -109,7 +115,7 @@ export class P2pSession {
     }
     if (text.startsWith(KNOCK)) return  // knock 已回，不参与数据路径
     if (!this.handshakeReady) return
-    const r = openFrame(this.hs.keys().kPhone2Pc, this.hs.keys().noncePrefix, 'c2p', msg, this.inState)
+    const r = openFrame(this.hs.keys().kPhone2Pc, this.hs.keys().noncePrefix, 'p2c', msg, this.inState)
     if (!r.ok) {
       this.log('p2p: 丢帧 ' + r.error + (r.seq !== undefined ? ' seq=' + r.seq : ''))
       if (r.error === 'REPLAY_ATTACK') this.close()
@@ -164,7 +170,10 @@ export class P2pSession {
   sendPlain(plain) {
     if (this.peerAddr === null || !this.handshakeReady) return
     this.sendSeq += 1n
-    const frame = sealFrame(this.hs.keys().kPc2Phone, this.hs.keys().noncePrefix, 'p2c', this.sendSeq, Buffer.from(plain, 'utf8'))
+    // 方向口径与手机端 handshake.dart 对齐：phone 是 sendDir='p2c' / recvDir='c2p'，
+    // 所以 PC 端**发**必须用 'c2p'（手机按 recvDir 解）、**收**必须用 'p2c'。
+    // 旧的 'p2c'/ 'c2p' 写反了，真机跨端必然 AUTH_TAG。
+    const frame = sealFrame(this.hs.keys().kPc2Phone, this.hs.keys().noncePrefix, 'c2p', this.sendSeq, Buffer.from(plain, 'utf8'))
     this.sock.send(frame, this.peerAddr.port, this.peerAddr.ip)
   }
 

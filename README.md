@@ -249,3 +249,23 @@ node --test tests/p2p-reliable.test.mjs    # 分片/丢包重传/去重
 node --test tests/p2p-transport.test.mjs   # RPC/mux/白名单
 node --test tests/no-secrets.test.mjs      # 脱敏自查（防回归）
 ```
+
+## P2P 数据面的方向口径（与手机端必须一致）
+
+手机端 `dsh-flutter/lib/dsh/p2p/handshake.dart:216-217` 按**角色**决定方向：
+
+```dart
+Uint8List get sendKey => role == 'phone' ? keys!.kPhone2Pc : keys!.kPc2Phone;
+Uint8List get recvKey => role == 'phone' ? keys!.kPc2Phone : keys!.kPhone2Pc;
+String get sendDir => role == 'phone' ? 'p2c' : 'c2p';
+String get recvDir => role == 'phone' ? 'c2p' : 'p2c';
+```
+
+即：**手机发 `p2c`（kPhone2Pc）/ 收 `c2p`（kPc2Phone）**，所以**电脑端必须发 `c2p`、收 `p2c`**。
+
+`src/p2p/session.js` 早先把 PC 侧写成「发 `p2c`、收 `c2p`」——两端同名字符串指向相反方向，
+真机跨端每一帧都 `AUTH_TAG`（联调实测）。现在已改为 PC 发 `c2p`、收 `p2c`；
+回归测试见 `tests/p2p-direction.test.mjs`（含一条「写反必须失败」的自检，防止测试空转）。
+
+联调工具：`tools/stand-in-p2p-desktop.mjs`（本地 broker + P2pSession + 最小 gateway）
+与 `tools/p2p-rpc-client.mjs`（以手机 role 对拍 RPC）；联调用的本地日志与截图不随公开仓库发布。
