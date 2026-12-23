@@ -25,11 +25,11 @@
     "node": ">=24"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-host-webserver": ">=0.2.2-rc.5 <0.3.0",
+    "@deepseek-ai/dsh-host-webserver": ">=0.2.2-rc.5",
     "ws": "^8.18.0"
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-host-webserver": "^0.2.2-rc.5",
+    "@deepseek-ai/dsh-host-webserver": ">=0.2.2-rc.5",
     "ws": "^8.23.0"
   }
 }
