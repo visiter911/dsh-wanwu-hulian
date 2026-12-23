@@ -92,13 +92,48 @@ export function sendJson(res, status, value) {
  * @param options - state directory paths, optional home, and log sink.
  * @returns fresh state with a ticket secret and empty catalogs.
  */
+/// 手机客户端发来的 args 形状与 0.3-rc4 的真实 Remote 签名不一致的地方，就地规整。
+///
+/// 背景：真实 TypertGateway 用的是**生成式严格反射**，按方法签名的参数名逐个校验；
+/// 名字对不上直接报 `args fields do not match the descriptor`。
+/// 手机（沿用旧桌面端习惯）对某些端点仍然包一层 `request`，而 0.3 的签名是位置参数。
+///
+/// 这里只做**形状映射**，不改语义、不加权限：
+///   * `commands/list`、`goals/get`：签名是 `(agentId)`，手机发 `{ request: { agentId } }`。
+///   * `skills/list`：签名是 `{ request }`，手机已正确，原样透传。
+/// @returns 规整后的 args（未命中映射时原样返回）。
+/// 由 {namespace, method} 还原 `ns/method` 端点名（规整 args 时用）。
+function endpointOf(request) {
+  const ns = typeof request?.namespace === 'string' ? request.namespace : ''
+  const method = typeof request?.method === 'string' ? request.method : ''
+  return method.length > 0 ? ns + '/' + method : ns
+}
+
+export function normalizeArgs(endpoint, args) {
+  if (args === null || typeof args !== 'object' || Array.isArray(args)) return args
+  const inner = args.request
+  const unwrapAgentId = () => {
+    if (inner === null || typeof inner !== 'object') return null
+    const agentId = typeof args.agentId === 'string' ? args.agentId : inner.agentId
+    return typeof agentId === 'string' && agentId.length > 0 ? agentId : null
+  }
+  if (endpoint === 'commands/list' || endpoint === 'goals/get') {
+    const agentId = unwrapAgentId()
+    return agentId === null ? args : { agentId }
+  }
+  return args
+}
 /// 给 typertGateway 的每次调用显式补上 peer（`InvokeRemoteRequest` 要求 `peer: PeerScope`）。
 /// 没有 peer 时 host 侧会读未定义的 `signal`，1ms 失败。
 export function withPeerScope(gw, peer) {
   if (gw === undefined || gw === null) return undefined
   if (peer === undefined || peer === null) return gw
   return {
-    invoke: request => gw.invoke({ ...request, peer }),
+    invoke: request => gw.invoke({
+      ...request,
+      args: normalizeArgs(endpointOf(request), request?.args),
+      peer,
+    }),
     stream: request => gw.stream({ ...request, peer }),
   }
 }

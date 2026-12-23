@@ -43,6 +43,16 @@ export const DEFAULT_ALLOW = Object.freeze([
   'settings/describe',
   'commands/list',
   'commands/execute',
+  // ---- 0.3-rc4 手机实际会调、且**纯只读**的端点 ----
+  // 手机 DshClient 订阅全局事件瀑布：0.3 里参考实现导出的名字是 `$events`，
+  // 但真实 host 的 TypertGateway 只暴露标了 typertRemote 的服务方法，
+  // `$events` 并不是任何一个 Remote 方法（真机报 no active Remote method exports），
+  // 它对应的是 session-controller 的 `session/events`（按 request 分页取事件）。
+  'session/events',
+  // 目标/技能/定时任务目录：都是只读查询，不写入任何状态。
+  'goals/get',
+  'skills/list',
+  'schedule/catalog',
 ])
 
 /**
