@@ -156,7 +156,7 @@ node tools/run-tests.mjs
 | `s3-convert` | A real 12-event phone capture converts into a balanced v4 draft |
 | `s3-import` | The import sequence — create → append → flush → close — against a contract-enforcing stub |
 
-在本机离线环境（未安装宿主的 `@deepseek-ai/cordis` / `ws` 依赖）运行：旧 LAN 套件中可运行的 7 个通过，另外 5 个因缺少上述宿主依赖未能启动（与未改动的原始备份相同）；新增 P2P/方向/脱敏 7 套件 32/32 通过。装好宿主依赖后按上面的 `link-deps` + `run-tests` 可跑完整 LAN 套件。
+在本机离线环境（未安装宿主的 `@deepseek-ai/cordis` / `ws` 依赖）运行：旧 LAN 套件中可运行的 7 个通过，另外 5 个因缺少上述宿主依赖未能启动（与未改动的原始备份相同）；新增 P2P/方向/网关/宿主/脱敏 9 套件 43/43 通过。装好宿主依赖后按上面的 `link-deps` + `run-tests` 可跑完整 LAN 套件。
 
 ## Testing without a desktop restart
 
@@ -235,9 +235,12 @@ P2P 在**没有任何配置**时完全不启动（不建 UDP socket、不碰信�
 | `p2pPeerId` / `p2pPhonePeerId` | 本端/对端 id |
 | `p2pPsk` | 预共享密钥（与手机端同一份） |
 | `p2pPeerPort` | 本端 UDP 端口（可与放行端口一致） |
+| `p2pPhoneLanIp` | **仅测试**：手机候选只报回环地址时，补一个手机 LAN 地址让 PC 先发 knock；默认空 |
+| `p2pWaitPeerTimeoutMs` / `p2pWaitPeerIntervalMs` | 等手机注册候选的总超时 / 轮询间隔（默认 600000 / 1000） |
 
 ### 已知限制
-- 已用真实手机端 + `tools/stand-in-p2p-desktop.mjs` 打通到 P2P 握手、`session/list` 与进入 ChatPage；尚未在真实 DSH 桌面宿主中验证完整 prompt/mux，stand-in gateway 只实现最小端点；
+- 已用真实手机端 + 隔离的真实 DSH 0.3.0-rc.4 host 验证 P2P 握手、`session/list`、`session/create`、`session/prompt` 并收到模型回复；验证用了 adb reverse、测试项 `p2pPhoneLanIp` 和本地模型，未验证公网信令/STUN/TURN；
+- DSH 0.3 真实流端点中 `$events`、`sessionAutoResume/watch` 仍有不匹配（mux 报 no active Remote method exports），完整事件/流能力未全部对齐；
 - 打洞对**双方都对称 NAT** 的情况无解（不做中继）；
 - 生产信令服务需要另外部署；`tools/stand-in-p2p-desktop.mjs` 含本地开发用 broker。
 
@@ -250,6 +253,8 @@ node --test tests/p2p-transport.test.mjs   # RPC/mux/白名单
 node --test tests/p2p-session.test.mjs     # PSK/knock/来源校正
 node --test tests/p2p-startup.test.mjs     # 晚启动轮询/取消
 node --test tests/p2p-direction.test.mjs   # PC↔phone 方向口径
+node --test tests/wanwu-gateway-peer.test.mjs # gateway PeerScope
+node --test tests/wanwu-host-smoke.test.mjs   # 真 host 的 policy/状态 smoke
 node --test tests/no-secrets.test.mjs      # 脱敏自查（防回归）
 ```
 

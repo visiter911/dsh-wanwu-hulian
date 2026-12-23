@@ -43,6 +43,8 @@ export class P2pSession {
     this.sendSeq = 0n
     this.inState = { recvSeq: -1n, replayStrikes: 0 }
     this.closed = false
+    this.armedHandshake = false
+    this.candidates = []
   }
 
   get handshakeReady() { return this.hs !== null && this.hs.state.done }
@@ -88,6 +90,24 @@ export class P2pSession {
     }
 
     const text = msg.toString('utf8')
+
+    // ---- armed 握手（awaitPeerThenStartHandshake）----
+    // 对端真正能发包给我们了，才启动握手；否则 PC 会在手机还没进入会话时就把 hello 发出去，
+    // 手机回去时窗口已错过（真机实测 HANDSHAKE_TIMEOUT）。
+    const inboundIsHs = msg.length >= HS_PREFIX.length
+      && msg.subarray(0, HS_PREFIX.length).toString('utf8') === HS_PREFIX
+    if (this.armedHandshake && this.hs === null) {
+      this.armedHandshake = false
+      this.startHandshake()
+      this.log('p2p: 收到对端首个入站包，启动握手（armed）')
+      // 这个入站包如果是 hello（手机先发），必须在建好状态机之后交给它，不能丢。
+      if (inboundIsHs) {
+        let obj
+        try { obj = JSON.parse(msg.subarray(HS_PREFIX.length).toString('utf8')) } catch { return }
+        this.hs?.onMessage(obj)
+        return
+      }
+    }
     // knock 是打洞探针（不是 §8 帧）：对端以「收到任意回包」为打通信号，所以必须回一个。
     //
     // 但**只在新来源（moved）时回**：两端都无条件回敲会形成 knock 互相回弹，
@@ -124,7 +144,11 @@ export class P2pSession {
     this.reliable.onFrame(r.plaintext.toString('utf8'))
   }
 
-  /// 对端候选全部打洞（裸 UDP knock），随后启动握手。
+  /// 对端候选全部打洞（裸 UDP knock）。
+  ///
+  /// **不覆盖已从入站包学到的 prflx 地址**：手机端候选通常只有 127.0.0.1 / 10.0.2.2（模拟器
+  /// 口径），而真正能到的地址是它发包时暴露的 LAN 源地址。旧实现无条件用 `usable[0]` 覆盖，
+  /// 会把 hello 发去 127.0.0.1，手机永远收不到（真机 HANDSHAKE_TIMEOUT 的根因之一）。
   async punch(remoteCandidates) {
     const usable = (remoteCandidates ?? []).filter(c => c && c.type !== 'relay' && !c.ip.startsWith('169.254.') && c.ip !== '0.0.0.0')
     for (const c of usable) {
@@ -133,14 +157,42 @@ export class P2pSession {
         await new Promise(r => setTimeout(r, 80))
       }
     }
-    this.peerAddr = usable.find(c => c.type === 'srflx') ?? usable[0] ?? null
+    // 只记候选；要发 hello 时全部地址都发（见 handshakeTargets）。
+    this.candidates = usable.map(c => ({ ip: c.ip, port: c.port, type: c.type ?? 'host' }))
+    if (this.peerAddr === null || this.peerAddr.type !== 'prflx') {
+      this.peerAddr = usable.find(c => c.type === 'srflx') ?? usable[0] ?? null
+    }
     return this.peerAddr
   }
 
+  /// 发握手对象的**全部目标**：已学到的 prflx 来源 + 全部候选（去重）。
+  /// 手机只会对收到的 hello 做回应，所以宁可多发几个地址，也不能只发一个猜的。
+  handshakeTargets() {
+    const list = []
+    const push = c => {
+      if (typeof c.ip !== 'string' || typeof c.port !== 'number') return
+      if (list.some(x => x.ip === c.ip && x.port === c.port)) return
+      list.push({ ip: c.ip, port: c.port })
+    }
+    if (this.peerAddr !== null) push(this.peerAddr)
+    for (const c of this.candidates ?? []) push(c)
+    return list
+  }
+
   sendHandshakeObj(obj) {
-    if (this.peerAddr === null) return
     const bytes = Buffer.from(HS_PREFIX + JSON.stringify(obj), 'utf8')
-    this.sock.send(bytes, this.peerAddr.port, this.peerAddr.ip)
+    for (const t of this.handshakeTargets()) this.sock.send(bytes, t.port, t.ip)
+  }
+
+  /// 等到对端首个入站包再启动握手（对端可能比我们晚进入会话）。
+  /// 与 pro-active 的 `startHandshake()` 互斥：同一个会话只会走一条。
+  ///
+  /// 为什么需要：手机端 `P2pConnector.finish()` 要拿到 `_punched` 才进入握手；
+  /// PC 若在 `punch()` 之后立刻发 hello，手机还没建好状态机 → hello 被丢 → HANDSHAKE_TIMEOUT。
+  armHandshake() {
+    if (this.hs !== null || this.closed) return
+    this.armedHandshake = true
+    this.log('p2p: 已武装握手（等对端首个入站包）')
   }
 
   startHandshake() {
@@ -162,7 +214,13 @@ export class P2pSession {
           log: this.log,
         })
       },
-      onFail: code => { this.log('p2p: 握手失败 ' + code); this.close() },
+      // 握手失败**不能关掉会话**：手机端一次超时会退出，但下次点连接会用一个新 UDP 端口
+      // 再来；真机上把握手失败当致命错误会让 host 从此再也连不上（实测 HANDSHAKE_TIMEOUT
+      // 之后 socket 被关，手机重连永远失败）。这里只丢弃本次握手状态，等对端重新出现。
+      onFail: code => {
+        this.log('p2p: 握手失败 ' + code + '（保留会话，等待对端重新发起）')
+        this.hs = null
+      },
     })
     this.hs.start()
   }

@@ -34,6 +34,14 @@ class MuxStreams {
 /// @param options.gateway  LAN 桥接同款的 { invoke, stream } 访问器
 /// @param options.policy   已生效的白名单（effectivePolicy 的产物）
 /// @param options.log      日志回调
+function describeShape(value) {
+  if (value === null || value === undefined) return 'null'
+  if (Array.isArray(value)) return 'array[' + String(value.length) + ']'
+  if (typeof value !== 'object') return typeof value
+  const keys = Object.keys(value)
+  return '{' + keys.slice(0, 6).join(',') + (keys.length > 6 ? ',more' : '') + '}'
+}
+
 export class P2pApp {
   constructor({ send, gateway, policy, log = () => {} } = {}) {
     this.send = send
@@ -58,7 +66,11 @@ export class P2pApp {
     if (msg === null || typeof msg !== 'object') return
     switch (msg.t) {
       case 'req':
-        void this.handleReq(msg)
+        // handleReq 是 async：必须显式吞掉 rejection，否则会变成 unhandledRejection，
+        // 在真实 DSH host 里会打挂整个进程（实测 `dsh: fatal load failure`）。
+        void this.handleReq(msg).catch(error => {
+          this.log('p2p: req 处理异常 ' + String(error?.message ?? error))
+        })
         break
       case 'mux':
         this.handleMux(msg)
@@ -73,6 +85,8 @@ export class P2pApp {
     const id = typeof msg.id === 'number' ? msg.id : 0
     const endpoint = typeof msg.endpoint === 'string' ? msg.endpoint : ''
     const args = msg.args !== null && typeof msg.args === 'object' ? msg.args : {}
+    const startedAt = Date.now()
+    this.log('p2p: req#' + String(id) + ' ' + endpoint + ' keys=' + JSON.stringify(Object.keys(args)))
     const decision = decideEndpoint(endpoint, this.policy)
     if (!decision.allowed) {
       this.log('p2p: 拒绝 ' + endpoint + ' (' + decision.reason + ')')
@@ -91,10 +105,12 @@ export class P2pApp {
         args,
       })
       this.reply({ t: 'res', id, ok: true, value: value ?? {} })
+      this.log('p2p: req#' + String(id) + ' ' + endpoint + ' OK ms=' + String(Date.now() - startedAt) + ' shape=' + describeShape(value))
     } catch (error) {
       const code = (error && error.code) || 'internal'
       const message = error instanceof Error ? error.message : String(error)
       this.reply({ t: 'res', id, ok: false, error: { code, message } })
+      this.log('p2p: req#' + String(id) + ' ' + endpoint + ' FAILED ms=' + String(Date.now() - startedAt) + ' code=' + code + ' msg=' + message)
     }
   }
 
@@ -114,6 +130,8 @@ export class P2pApp {
 
   /// mux：与 lan-bridge 的 serveMuxSocket 等价的流循环。
   handleMux(msg) {
+    this.log('p2p: mux in')
+
     const payload = msg.payload
     let frame
     try {

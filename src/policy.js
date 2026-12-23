@@ -83,7 +83,10 @@ export function entryMatches(entry, endpoint) {
  * @param policy - the effective allow and deny lists.
  * @returns `{ allowed: true }` or `{ allowed: false, reason }`.
  */
-export function decideEndpoint(endpoint, policy) {
+export function decideEndpoint(endpoint, rawPolicy) {
+  // 防御：调用方（P2pApp）在 state 未加载/文件缺失时可能传 undefined。
+  // 缺 policy 一律按「空 allow 白名单」处理 —— 绝不能让 undefined 变成崩溃。
+  const policy = rawPolicy ?? { allow: [], deny: [] }
   if (typeof endpoint !== 'string') {
     return { allowed: false, reason: 'malformed-endpoint' }
   }

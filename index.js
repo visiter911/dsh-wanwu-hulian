@@ -33,6 +33,8 @@ import {
 
 export const name = 'lan-bridge'
 export const inject = ['webServer']
+// 插件对外暴露的服务名（`ctx.set` 必须先 provide 才能写）。
+export const provide = ['lanBridgePairing']
 
 /** Route paths owned by the bridge; nothing else is registered on this listener. */
 export const PAIR_PATH = '/bridge/pair'
@@ -90,6 +92,16 @@ export function sendJson(res, status, value) {
  * @param options - state directory paths, optional home, and log sink.
  * @returns fresh state with a ticket secret and empty catalogs.
  */
+/// 给 typertGateway 的每次调用显式补上 peer（`InvokeRemoteRequest` 要求 `peer: PeerScope`）。
+/// 没有 peer 时 host 侧会读未定义的 `signal`，1ms 失败。
+export function withPeerScope(gw, peer) {
+  if (gw === undefined || gw === null) return undefined
+  if (peer === undefined || peer === null) return gw
+  return {
+    invoke: request => gw.invoke({ ...request, peer }),
+    stream: request => gw.stream({ ...request, peer }),
+  }
+}
 export function createBridgeState(options) {
   return {
     secret: createTicketSecret(),
@@ -453,7 +465,12 @@ function serveMuxSocket(socket, state, deps) {
    * @param active - the stream entry this connection owns.
    */
   const pump = (streamId, endpoint, args, active) => {
-    void (async () => {
+    const p2pLog = message => {
+    ctx.logger.info('wanwu-hulian: ' + message)
+    // 联调可见性：同时写 stderr（web profile 的 stdout 日志会被 profile logger 吞掉）。
+    if (process.env.DSH_WANWU_P2P_DEBUG === '1') process.stderr.write('[wanwu-p2p] ' + message + '\n')
+  }
+  void (async () => {
       let iterator
       let opened = false
       try {
@@ -592,17 +609,16 @@ function serveMuxSocket(socket, state, deps) {
  */
 export function apply(ctx, config) {
   const host = String(config.host ?? '')
-  if (host.length === 0) {
-    ctx.logger.warn('lan-bridge: no host configured; bridge not started')
-    return
+  // TLS LAN bridge 与 P2P 数据面是**两个独立通道**：
+  // 前者缺 host/TLS 就跳过（绝不明文暴露设备凭据），但不应该连带把 P2P 也关掉 ——
+  // 真机上就是「只想开 P2P、不填 host」这一种配置。
+  const bridgeReady = host.length > 0 && config.tlsCertFile && config.tlsKeyFile
+  if (!bridgeReady) {
+    ctx.logger.warn(
+      'lan-bridge: TLS bridge not started (host=' + (host.length > 0 ? 'set' : 'empty')
+      + ', tls=' + (config.tlsCertFile && config.tlsKeyFile ? 'set' : 'missing') + ')',
+    )
   }
-  if (!config.tlsCertFile || !config.tlsKeyFile) {
-    // Refusing to start beats serving device credentials in clear: the LAN is
-    // the hostile part of this design.
-    ctx.logger.warn('lan-bridge: TLS material missing; bridge not started')
-    return
-  }
-
   // Deliberate pairing (code review 1.9.21, high #2). The bridge ships with
   // pairing SHUT: 'pairingEnabled: true' in a config file used to mean "any LAN
   // host may enrol itself", which is not a thing a user opts into knowingly.
@@ -614,18 +630,54 @@ export function apply(ctx, config) {
   const pairingGate = new PairingGate({
     windowMs: Number(config.pairingWindowMs ?? DEFAULT_PAIRING_WINDOW_MS),
   })
-  if (config.pairingEnabled === true) {
+  if (bridgeReady && config.pairingEnabled === true) {
     pairingGate.openWindow({ durationMs: pairingGate.windowMs })
   }
 
   const home = typeof config.home === 'string' && config.home.length > 0
     ? config.home
     : join(process.env.USERPROFILE ?? '.', '.dsh')
+  // ---- gateway 包装：typertGateway 的每次调用都必须显式带 peer ----
+  //
+  // 原版 `InvokeRemoteRequest` 要求 `peer: PeerScope`（packages/api/gateway/src/types.ts）。
+  // 只传 {namespace, method, args} 会让 host 侧读 undefined 的 `signal` 而 1ms 失败
+  // （真机实测 `Cannot read properties of undefined (reading 'signal')`）。
+  // 这里给**所有** gateway 调用（LAN bridge 与 P2P）统一补一个 owner peer：
+  // 授权本身仍由 bridge 自己的 ticket + policy 决定，owner principal 只是让 host 侧
+  // 有一个合法的调用主体。
+  const gatewayPeer = () => {
+    try {
+      const connection = ctx.get('connection')
+      if (connection === undefined) return undefined
+      return connection.createPeer({ principal: { kind: 'owner' } })
+    } catch (error) {
+      ctx.logger.warn('lan-bridge: createPeer failed: ' + String(error?.message ?? error))
+      return undefined
+    }
+  }
+  const gatewayFor = () => withPeerScope(ctx.get('typertGateway'), gatewayPeer())
   const paths = statePaths(home)
   const state = createBridgeState({
     paths,
     log: message => ctx.logger.info('lan-bridge: ' + message),
   })
+  // **必须先加载 policy**：早先拆分 bridgeReady 后 `loadBridgeState` 的调用丢了，
+  // `state.policy` 停留在 undefined —— 真机第一次 RPC 就 `Cannot read properties of
+  // undefined (reading 'deny')`，而且异常穿过 async 边界把整个 DSH host 打挂。
+  // 这里先给一个「全拒绝」的安全初值，再异步加载真实 policy；P2P 等它完成才启动。
+  state.policy = { allow: [], deny: [] }
+  const stateReady = loadBridgeState(state).then(
+    () => {
+      ctx.logger.info('lan-bridge: state loaded, policy allow='
+        + String(state.policy.allow.length) + ' deny=' + String(state.policy.deny.length))
+      return state
+    },
+    error => {
+      // 加载失败也不能崩：保持「全拒绝」，并把原因写进日志。
+      ctx.logger.warn('lan-bridge: loadBridgeState failed, RPC stays closed: ' + String(error?.message ?? error))
+      return state
+    },
+  )
 
   // The bridge owns its own WebServer instance; the GUI's instance is untouched.
   //
@@ -634,71 +686,76 @@ export function apply(ctx, config) {
   // exists. Registering before the bind resolves the name through isolation
   // fallback to the *parent* instance, which would publish bridge routes on the
   // GUI port while the TLS listener served nothing — measured on this machine.
-  const bridgeScope = ctx.isolate('webServer')
-  bridgeScope.plugin(WebServer, {
-    host,
-    port: Number(config.port ?? 53900),
-    tls: { certFile: config.tlsCertFile, keyFile: config.tlsKeyFile },
-  })
-  bridgeScope.inject(['webServer'], scoped => {
-    const server = scoped.webServer
-    if (server === undefined) {
-      ctx.logger.warn('lan-bridge: isolated listener unavailable; routes not mounted')
-      return
-    }
-    const disposers = mountBridgeRoutes(server, state, {
-      pairingGate,
-      get gateway() { return ctx.get('typertGateway') },
-      get persistence() { return ctx.get('sessionPersistence') },
+  if (bridgeReady) {
+    const bridgeScope = ctx.isolate('webServer')
+    bridgeScope.plugin(WebServer, {
+      host,
+      port: Number(config.port ?? 53900),
+      tls: { certFile: config.tlsCertFile, keyFile: config.tlsKeyFile },
     })
-    state.log('bound port ' + String(server.port) + ', routes mounted')
-    scoped.effect(() => () => {
-      for (const dispose of disposers) dispose()
-    }, 'lan-bridge: route disposers')
-  })
+    bridgeScope.inject(['webServer'], scoped => {
+      const server = scoped.webServer
+      if (server === undefined) {
+        ctx.logger.warn('lan-bridge: isolated listener unavailable; routes not mounted')
+        return
+      }
+      const disposers = mountBridgeRoutes(server, state, {
+        pairingGate,
+        get gateway() { return gatewayFor() },
+        get persistence() { return ctx.get('sessionPersistence') },
+      })
+      state.log('bound port ' + String(server.port) + ', routes mounted')
+      scoped.effect(() => () => {
+        for (const dispose of disposers) dispose()
+      }, 'lan-bridge: route disposers')
+    })
 
-  // One handle for the GUI/settings surface to open a window on demand.
-  // The phone must type a one-time code shown **here**: the surface reads
-  // 'currentCode()' while a window is open and renders it next to the settings row.
-  // The code is minted per window and consumed by the first successful pairing.
-  const announce = () => {
-    const code = pairingGate.currentCode()
-    if (code === undefined) {
-      ctx.logger.info('lan-bridge: pairing closed')
-      return
+    // One handle for the GUI/settings surface to open a window on demand.
+    // The phone must type a one-time code shown **here**: the surface reads
+    // 'currentCode()' while a window is open and renders it next to the settings row.
+    // The code is minted per window and consumed by the first successful pairing.
+    const announce = () => {
+      const code = pairingGate.currentCode()
+      if (code === undefined) {
+        ctx.logger.info('lan-bridge: pairing closed')
+        return
+      }
+      // Logged, not just held in memory: the operator has to read it onto the phone.
+      ctx.logger.info('lan-bridge: pairing open, code ' + code
+        + ' (one-time, single use, expires in '
+        + String(Math.max(0, Math.round((pairingGate.openUntil - Date.now()) / 1000)))
+        + ' s)')
     }
-    // Logged, not just held in memory: the operator has to read it onto the phone.
-    ctx.logger.info('lan-bridge: pairing open, code ' + code
-      + ' (one-time, single use, expires in '
-      + String(Math.max(0, Math.round((pairingGate.openUntil - Date.now()) / 1000)))
-      + ' s)')
+    const gatedPairing = {
+      openWindow: options => {
+        const until = pairingGate.openWindow(options)
+        announce()
+        return until
+      },
+      closeWindow: () => {
+        pairingGate.closeWindow()
+        announce()
+      },
+    }
+    ctx.set('lanBridgePairing', {
+      ...gatedPairing,
+      isOpen: () => pairingGate.isOpen(),
+      currentCode: () => pairingGate.currentCode(),
+    })
+    ctx.logger.info('lan-bridge: listener on ' + host + ':' + String(config.port ?? 53900)
+      + (pairingGate.isOpen() ? ' (pairing open for this window)' : ' (pairing closed)'))
+    if (pairingGate.isOpen()) announce()
   }
-  const gatedPairing = {
-    openWindow: options => {
-      const until = pairingGate.openWindow(options)
-      announce()
-      return until
-    },
-    closeWindow: () => {
-      pairingGate.closeWindow()
-      announce()
-    },
-  }
-  ctx.set('lanBridgePairing', {
-    ...gatedPairing,
-    isOpen: () => pairingGate.isOpen(),
-    currentCode: () => pairingGate.currentCode(),
-  })
-  ctx.logger.info('lan-bridge: listener on ' + host + ':' + String(config.port ?? 53900)
-    + (pairingGate.isOpen() ? ' (pairing open for this window)' : ' (pairing closed)'))
-  if (pairingGate.isOpen()) announce()
 
   // ---- 实验性 P2P 数据面（默认全关：p2pEnabled 不显式为 true 时一个字节都不动）----
-  const p2p = startP2pIfConfigured(ctx, config, state)
-  if (p2p !== null) {
-    ctx.set('wanwuHulianP2p', p2p)
+  // policy 没就绪之前不建 P2P 会话（否则第一帧 RPC 就会撞上未定义的 policy）。
+  void stateReady.then(() => {
+    const p2p = startP2pIfConfigured(ctx, config, state, gatewayFor)
+    if (p2p === null) return
+    // Cordis 只允许为已声明 provide 的服务名赋值；本插件没有把 P2P 句柄注册成
+    // 跨包服务（避免和其它 bundle 冲突），所以只做本地 cleanup。
     scopedCleanup(ctx, p2p)
-  }
+  })
 }
 
 /// 拆掉 P2P 会话（插件 dispose 时调用）。
@@ -720,9 +777,11 @@ function scopedCleanup(ctx, p2p) {
 ///   p2pPhonePeerId  手机端 id（默认 'android-phone'），用于从 broker 取候选
 ///   p2pPsk          预共享密钥（32 字节 hex 或任意字符串，二者都必须由扫码配对产生）
 ///   p2pPeerPort     本端 UDP 端口（可选，默认随机）
+///   p2pPhoneLanIp   **仅测试用**：手机候选里只有回环/模拟器地址时，补一个手机局域网
+///                   候选让 PC 先发 knock（默认空 = 不启用，不写死任何 IP）。
 ///
 /// @returns P2pSession 或 null（未启用/配置不全）。
-function startP2pIfConfigured(ctx, config, state) {
+function startP2pIfConfigured(ctx, config, state, gatewayFor = () => undefined) {
   if (config.p2pEnabled !== true) return null
   const brokerUrl = typeof config.p2pBrokerUrl === 'string' ? config.p2pBrokerUrl : ''
   const psk = typeof config.p2pPsk === 'string' ? config.p2pPsk : ''
@@ -743,29 +802,57 @@ function startP2pIfConfigured(ctx, config, state) {
     psk,
     bindPort: Number(config.p2pPeerPort ?? 0),
     policy: state.policy,   // 必须沿用 policy.json 的 allow/deny（见下方注释）
-    getGateway: () => ctx.get('typertGateway'),
-    log: message => ctx.logger.info('wanwu-hulian: ' + message),
+    getGateway: () => gatewayFor(),
+    log: message => {
+      ctx.logger.info('wanwu-hulian: ' + message)
+      // 联调可见性：同时写 stderr（`dsh --profile lab` 的 stdout 日志被 profile logger 吞掉）。
+      if (process.env.DSH_WANWU_P2P_DEBUG === '1') process.stderr.write('[wanwu-p2p] ' + message + '\n')
+    },
   })
+  const p2pLog = message => {
+    ctx.logger.info('wanwu-hulian: ' + message)
+    if (process.env.DSH_WANWU_P2P_DEBUG === '1') process.stderr.write('[wanwu-p2p] ' + message + '\n')
+  }
   void (async () => {
     try {
+      p2pLog('step: open() start')
       await session.open()
+      p2pLog('step: open() done, candidates=' + JSON.stringify(session.candidates))
+      p2pLog('step: registerPeer() start')
       await registerPeer(brokerUrl, { peerId: session.peerId, candidates: session.candidates, token: '' })
-      ctx.logger.info('wanwu-hulian: p2p registered, waiting for ' + phonePeerId)
+      p2pLog('step: registerPeer() done')
       // 手机可能比电脑晚启动：**轮询**（不是 fetch 一次），带总超时与周期日志。
+      p2pLog('step: waitPeerCandidates() start')
       const phoneCandidates = await waitPeerCandidates({
         brokerUrl,
         peerId: phonePeerId,
         timeoutMs: Number(config.p2pWaitPeerTimeoutMs ?? 600_000),
         intervalMs: Number(config.p2pWaitPeerIntervalMs ?? 1_000),
-        log: message => ctx.logger.info('wanwu-hulian: ' + message),
+        log: message => p2pLog(message),  // stderr 可见（DSH_WANWU_P2P_DEBUG=1）
         isCancelled: () => session.closed,
       })
       if (phoneCandidates === null) {
         ctx.logger.warn('wanwu-hulian: 等不到对端候选，P2P 未建立')
         return
       }
-      await session.punch(phoneCandidates)
+      // 仅测试：把手机候选换成/补上显式给定的局域网地址，让 PC 先发 knock。
+      const lanIp = typeof config.p2pPhoneLanIp === 'string' ? config.p2pPhoneLanIp.trim() : ''
+      let toPunch = phoneCandidates
+      if (lanIp.length > 0) {
+        const port0 = phoneCandidates.find(c => c && typeof c.port === 'number')?.port
+        if (typeof port0 === 'number') {
+          toPunch = [{ ip: lanIp, port: port0, type: 'host' }]
+          p2pLog('[test-only] punching phone LAN candidate ' + lanIp + ':' + String(port0))
+        }
+      }
+      p2pLog('step: punch() start')
+      await session.punch(toPunch)
+      p2pLog('step: punch() done')
+      // 立刻启动握手：手机端 phone 的 start() 是空操作（从不先发 hello），只会回应我们的
+      // hello；所以等对端先发一定互等。hello 会**同时**发到 prflx 来源与全部候选
+      // （见 session.handshakeTargets），因此不再依赖 peerAddr 猜一个。
       session.startHandshake()
+      p2pLog('step: startHandshake() called (multi-target hello)')
     } catch (error) {
       ctx.logger.warn('wanwu-hulian: p2p start failed: ' + String(error))
     }

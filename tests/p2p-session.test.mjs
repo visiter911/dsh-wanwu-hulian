@@ -98,3 +98,63 @@ test('HS1 hello 从新来源到达也会校正 peerAddr 并交给握手', () => 
   assert.equal(s.peerAddr.ip, '203.0.113.88')
   assert.deepEqual(got, ['hello'])
 })
+
+test('armHandshake：对端首个入站是 hello 时不丢，且不主动抢发 hello', () => {
+  const s = makeSession()
+  const sent = []
+  s.sock.send = (buf, port, ip) => sent.push({ text: buf.toString('utf8'), port, ip })
+  const seen = []
+  const origStart = P2pSession.prototype.startHandshake
+  s.hs = null
+  s.armHandshake()
+  assert.equal(s.armedHandshake, true, '武装后不应立即建状态机')
+  assert.equal(s.hs, null)
+  // 真实 hello（手机先发）
+  const hello = { t: 'hello', sid: Buffer.alloc(16, 1).toString('hex'), salts: Buffer.alloc(32, 2).toString('hex'), challenge: Buffer.alloc(16, 3).toString('hex'), role: 'phone' }
+  const frame = Buffer.from('HS1:' + JSON.stringify(hello), 'utf8')
+  const spy = { onMessage: obj => seen.push(obj.t) }
+  s.startHandshake = () => { s.hs = spy; s.log('fake start') }
+  s.onDatagram(frame, { address: '203.0.113.9', port: 7000 })
+  assert.equal(s.armedHandshake, false, '首个入站包后应解除武装')
+  assert.deepEqual(seen, ['hello'], '首包是 hello 必须交给握手，不能丢')
+})
+
+test('armHandshake：对端首个入站是 knock 时也启动握手', () => {
+  const s = makeSession()
+  const sent = []
+  s.sock.send = (buf, port, ip) => sent.push({ text: buf.toString('utf8'), port, ip })
+  s.armHandshake()
+  let started = 0
+  s.startHandshake = () => { started += 1 }
+  s.onDatagram(Buffer.from(KNOCK, 'utf8'), { address: '203.0.113.9', port: 7000 })
+  assert.equal(started, 1, 'knock 也要启动握手')
+  assert.equal(sent.filter(x => x.text === KNOCK).length, 1, '并回一个 knock')
+})
+
+test('punch 不得覆盖已从入站包学到的 prflx peerAddr', () => {
+  const s = makeSession()
+  s.sock.send = () => {}
+  s.peerAddr = null
+  s.onDatagram(Buffer.from(KNOCK, 'utf8'), { address: '203.0.113.102', port: 47750 })
+  assert.equal(s.peerAddr.ip, '203.0.113.102')
+  assert.equal(s.peerAddr.type, 'prflx')
+  // 手机候选只有回环/模拟器地址 —— 旧实现会用 usable[0] 把 prflx 覆盖成 127.0.0.1
+  return s.punch([{ ip: '127.0.0.1', port: 47750, type: 'host' }, { ip: '10.0.2.2', port: 47750, type: 'host' }]).then(() => {
+    assert.equal(s.peerAddr.ip, '203.0.113.102', 'prflx 来源必须保留')
+    assert.equal(s.peerAddr.port, 47750)
+    assert.deepEqual(s.handshakeTargets()[0], { ip: '203.0.113.102', port: 47750 }, 'hello 必须优先发到真实来源')
+  })
+})
+
+test('sendHandshakeObj 把 hello 发到 prflx 与全部候选（不是只发一个）', () => {
+  const s = makeSession()
+  const sent = []
+  s.sock.send = (buf, port, ip) => sent.push({ text: buf.toString('utf8'), ip, port })
+  s.peerAddr = null
+  s.onDatagram(Buffer.from(KNOCK, 'utf8'), { address: '203.0.113.102', port: 47750 })
+  s.candidates = [{ ip: '127.0.0.1', port: 47750, type: 'host' }]
+  s.sendHandshakeObj({ t: 'hello' })
+  const targets = sent.filter(x => x.text.startsWith('HS1:')).map(x => x.ip + ':' + x.port)
+  assert.ok(targets.includes('203.0.113.102:47750'), '必须发到真实来源: ' + JSON.stringify(targets))
+  assert.ok(targets.includes('127.0.0.1:47750'), '候选也要发')
+})

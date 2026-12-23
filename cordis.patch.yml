@@ -6,7 +6,9 @@
 # bridge traffic (Cordis webServer isolation).
 - insert:
     - id: lan-bridge
-      name: dsh-lan-bridge
+      # npm 包名（loader 按包名解析模块）；插件 export 的 `name` 是 'lan-bridge'，
+      # 两者不同，这里必须写包名，否则 bundler 会去找不存在的 'dsh-lan-bridge'。
+      name: dsh-wanwu-hulian
       inject: [webServer]
       config:
         # Concrete local IPv4/IPv6 literal. Wildcard addresses are refused by
@@ -46,6 +48,10 @@
         p2pPsk: ""
         # 本端 UDP 端口（0 = 随机；可与放行端口一致）。
         p2pPeerPort: 0
+        # **仅测试用**：手机的 P2pConnector 只报 127.0.0.1 / 10.0.2.2，同网段联调时
+        # 可显式填手机局域网 IP，让 PC 先发 knock（出站 UDP 通常放行）。
+        # 默认空 = 不启用；**不要在生产配置里填**。
+        p2pPhoneLanIp: ""
         # 等对端注册的轮询参数（毫秒）：手机可能比电脑晚启动。
         p2pWaitPeerTimeoutMs: 600000
         p2pWaitPeerIntervalMs: 1000

@@ -31,6 +31,8 @@ const arg = (name, fallback) => {
   return hit >= 0 && hit + 1 < process.argv.length ? process.argv[hit + 1] : fallback
 }
 
+// PC 自己的候选（真实 host 会把候选发到 broker；这里保持空即可由 host 侧注册）
+let pcCandidatesRef = []
 const port = Number(arg('port', '18899'))
 const host = arg('host', '0.0.0.0')
 const psk = arg('psk', '00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff')
@@ -53,8 +55,7 @@ const log = m => console.log('[' + new Date().toISOString().slice(11, 19) + '] '
 // 每封信是一读即焚的条目：{ t, from, to, sid, ice }。手机 register 用 eid+role，
 // 然后用 send 把自己的候选投给对端，用 poll 取自己的信箱。
 const mailboxes = new Map() // eid -> [item]
-// PC 自己的候选（打开 UDP 后填充），供 broker 回投给手机。
-let pcCandidatesRef = []
+
 const registeredPeers = new Map() // peerId -> { peerId, candidates, token }
 const push = (eid, item) => {
   const box = mailboxes.get(eid) ?? []
@@ -118,6 +119,10 @@ const broker = http.createServer(async (req, res) => {
       const body = await readJson(req)
       const id = String(body.peerId)
       registeredPeers.set(id, { peerId: id, candidates: Array.isArray(body.candidates) ? body.candidates : [], token: body.token ?? '' })
+      // 真实 DSH host 走 /register：把它的候选记成「PC 侧候选」用于回投手机。
+      if (id !== phoneId && Array.isArray(body.candidates) && body.candidates.length > 0) {
+        pcCandidatesRef = body.candidates
+      }
       log('broker: register(flat) ' + id + ' 候选=' + JSON.stringify(registeredPeers.get(id).candidates))
       return replyJson(res, 200, { ok: true })
     }
@@ -170,6 +175,19 @@ const gateway = {
   async stream() {
     throw Object.assign(new Error('stream endpoints not implemented by stand-in'), { code: 'bridge-down' })
   },
+}
+
+// ---------------- broker-only 模式 ----------------
+//
+// --broker-only：只提供 rendezvous（不起 P2pSession），用于让**真实 DSH host** 的
+// 插件接同一个 broker —— 否则 stand-in 自己的 P2pSession 会和真实 host 抢同一个 peer id。
+if (arg('broker-only', '') === '1' || arg('broker-only', '') === 'true') {
+  pcCandidatesRef = []   // broker-only 下没有本端候选可回投
+  log('=== broker-only 就绪（不启动 P2pSession）===')
+  log('  broker : http://<本机局域网 IP>:' + String(port))
+  const keep = setInterval(() => {}, 1 << 30)
+  process.on('SIGINT', () => { clearInterval(keep); broker.close(); process.exit(0) })
+  await new Promise(() => {})
 }
 
 // ---------------- 3. P2pSession ----------------
@@ -243,19 +261,8 @@ const interval = setInterval(async () => {
 // 谁先发 hello：手机侧（真实 App 的 P2pSession.roleName='phone'，它等对端先发，
 // 自己也会在 startHandshake 里发一个）。为了避免两边互相等，PC 端在这里主动
 // 建握手状态并立刻发 hello（P2pSession.startHandshake 对 role='pc' 正是这样）。
-const ensureHandshake = setInterval(() => {
-  if (session.peerAddr === null) return
-  if (session.hs === null) {
-    log('p2p: 对端已出现 ' + JSON.stringify(session.peerAddr) + '，启动 PC 侧握手')
-    session.startHandshake()
-  } else if (!session.hs.state.done && session.hs.state.peerChallenge === null) {
-    // 手机可能还没进 startHandshake：周期补发 hello（resendHello 幂等）。
-    if (Date.now() - (globalThis.__lastHS ?? 0) > 800) {
-      globalThis.__lastHS = Date.now()
-      try { session.hs.resendHello() } catch {}
-    }
-  }
-}, 100)
+// 与真实 host 同口径：punch 后立即启动握手（phone 从不先发 hello，只会回应我们的）。
+session.startHandshake()
 const ensureAppWiring = setInterval(() => {
   const app = session.app
   const ch = session.reliable
