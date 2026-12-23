@@ -156,7 +156,7 @@ node tools/run-tests.mjs
 | `s3-convert` | A real 12-event phone capture converts into a balanced v4 draft |
 | `s3-import` | The import sequence — create → append → flush → close — against a contract-enforcing stub |
 
-在本机离线环境（未安装宿主的 `@deepseek-ai/cordis` / `ws` 依赖）运行：旧 LAN 套件中可运行的 7 个通过，另外 5 个因缺少上述宿主依赖未能启动（与未改动的原始备份相同）；新增 P2P/方向/网关/宿主/脱敏 9 套件 43/43 通过。装好宿主依赖后按上面的 `link-deps` + `run-tests` 可跑完整 LAN 套件。
+在本机离线环境（未安装宿主的 `@deepseek-ai/cordis` / `ws` 依赖）运行：旧 LAN 套件中可运行的 7 个通过，另外 5 个因缺少上述宿主依赖未能启动（与未改动的原始备份相同）；新增 P2P/方向/网关/宿主/脱敏 9 套件 48/48 通过。装好宿主依赖后按上面的 `link-deps` + `run-tests` 可跑完整 LAN 套件。
 
 ## Testing without a desktop restart
 
@@ -239,8 +239,8 @@ P2P 在**没有任何配置**时完全不启动（不建 UDP socket、不碰信�
 | `p2pWaitPeerTimeoutMs` / `p2pWaitPeerIntervalMs` | 等手机注册候选的总超时 / 轮询间隔（默认 600000 / 1000） |
 
 ### 已知限制
-- 已用真实手机端 + 隔离的真实 DSH 0.3.0-rc.4 host 验证 P2P 握手、`session/list`、`session/create`、`session/prompt` 并收到模型回复；验证用了 adb reverse、测试项 `p2pPhoneLanIp` 和本地模型，未验证公网信令/STUN/TURN；
-- DSH 0.3 真实流端点中 `$events`、`sessionAutoResume/watch` 仍有不匹配（mux 报 no active Remote method exports），完整事件/流能力未全部对齐；
+- 已用真实手机端 + 隔离的真实 DSH 0.3.0-rc.4 及 0.4.0-alpha.1 host 验证 P2P 握手、`session/list`、`session/create`、`session/prompt` 并收到模型回复；验证用了 adb reverse、测试项 `p2pPhoneLanIp` 和本地模型，未验证公网信令/STUN/TURN；
+- DSH 0.4 残留端点差异：手机仍订阅 `$events` 与 `sessionAutoResume/watch`（mux 报 no active Remote method exports）；`goals/get` 期望 `agentId`、`commands/list` 需要 `agentId`，手机调用形状尚未对齐。`skills/list`、`schedule/catalog` 已因只读白名单放行而 OK；
 - 打洞对**双方都对称 NAT** 的情况无解（不做中继）；
 - 生产信令服务需要另外部署；`tools/stand-in-p2p-desktop.mjs` 含本地开发用 broker。
 
